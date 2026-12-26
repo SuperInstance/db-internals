@@ -12,6 +12,7 @@ pub struct ChainedHashTable {
 
 impl ChainedHashTable {
     pub fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
         ChainedHashTable {
             buckets: vec![Vec::new(); capacity],
             capacity,
@@ -88,8 +89,15 @@ struct ExtendibleBucket {
     entries: Vec<(i64, Vec<u8>)>,
 }
 
+impl Default for ExtendibleHashTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ExtendibleHashTable {
     const BUCKET_CAPACITY: usize = 3;
+    const MAX_DEPTH: usize = 20;
 
     pub fn new() -> Self {
         let bucket = ExtendibleBucket {
@@ -104,15 +112,13 @@ impl ExtendibleHashTable {
     }
 
     fn hash(&self, key: i64) -> usize {
-        // Use lower bits of hash
-        let h = (key as usize).wrapping_mul(2654435761); // Knuth's multiplicative hash
+        // SplitMix64: every bit of the key reaches the low bits used here.
+        let mut h = (key as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+        h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^= h >> 31;
         let mask = (1 << self.global_depth) - 1;
-        h & mask
-    }
-
-    fn bucket_index_for_key(&self, key: i64) -> usize {
-        let h = self.hash(key);
-        self.directory[h]
+        h as usize & mask
     }
 
     pub fn insert(&mut self, key: i64, value: Vec<u8>) {
@@ -127,7 +133,10 @@ impl ExtendibleHashTable {
             }
         }
 
-        if self.buckets[bucket_idx].entries.len() < Self::BUCKET_CAPACITY {
+        // At the depth limit a bucket just grows, so the directory stays bounded.
+        if self.buckets[bucket_idx].entries.len() < Self::BUCKET_CAPACITY
+            || self.buckets[bucket_idx].local_depth >= Self::MAX_DEPTH
+        {
             self.buckets[bucket_idx].entries.push((key, value));
         } else {
             // Need to split
@@ -182,7 +191,9 @@ impl ExtendibleHashTable {
         // Insert the new entry
         let idx = self.hash(key);
         let bidx = self.directory[idx];
-        if self.buckets[bidx].entries.len() < Self::BUCKET_CAPACITY {
+        if self.buckets[bidx].entries.len() < Self::BUCKET_CAPACITY
+            || self.buckets[bidx].local_depth >= Self::MAX_DEPTH
+        {
             self.buckets[bidx].entries.push((key, value));
         } else {
             // Recursive split

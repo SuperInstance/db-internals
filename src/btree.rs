@@ -28,6 +28,12 @@ pub struct BTree {
     pub order: usize, // Maximum number of children
 }
 
+impl Default for BTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BTree {
     pub fn new() -> Self {
         BTree {
@@ -152,6 +158,7 @@ impl BTree {
         }
     }
 
+    #[allow(clippy::boxed_local)]
     fn insert_node(
         node: Box<BTreeNode>,
         key: i64,

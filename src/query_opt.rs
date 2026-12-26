@@ -82,9 +82,9 @@ impl PlanNode {
                 selectivity, child, ..
             } => ((*selectivity) * child.estimate_output_size() as f64) as usize,
             PlanNode::Projection { child, .. } => child.estimate_output_size(),
-            PlanNode::NestedLoopJoin { left, right, .. } => {
-                left.estimate_output_size() * right.estimate_output_size()
-            }
+            PlanNode::NestedLoopJoin { left, right, .. } => left
+                .estimate_output_size()
+                .saturating_mul(right.estimate_output_size()),
             PlanNode::HashJoin { left, right, .. } => {
                 // Assuming equi-join with some selectivity
                 let left_size = left.estimate_output_size();
@@ -94,7 +94,7 @@ impl PlanNode {
             PlanNode::SortMergeJoin { left, right, .. } => {
                 let left_size = left.estimate_output_size();
                 let right_size = right.estimate_output_size();
-                (left_size + right_size).max(left_size.max(right_size))
+                left_size.saturating_add(right_size)
             }
         }
     }
@@ -131,7 +131,7 @@ impl PlanNode {
                 let r_size = right.estimate_output_size();
                 Cost {
                     io_cost: l_cost.io_cost + l_size as f64 * r_cost.io_cost,
-                    cpu_cost: l_cost.cpu_cost + (l_size * r_size) as f64,
+                    cpu_cost: l_cost.cpu_cost + l_size as f64 * r_size as f64,
                 }
             }
             PlanNode::HashJoin { left, right, .. } => {
@@ -142,7 +142,7 @@ impl PlanNode {
                 Cost {
                     io_cost: l_cost.io_cost
                         + r_cost.io_cost
-                        + 3.0 * (l_size + r_size) as f64 / 100.0,
+                        + 3.0 * (l_size as f64 + r_size as f64) / 100.0,
                     cpu_cost: l_cost.cpu_cost + r_cost.cpu_cost + 3.0 * l_size.max(r_size) as f64,
                 }
             }
@@ -201,6 +201,12 @@ pub struct QueryOptimizer {
     relations: HashMap<String, RelationStats>,
 }
 
+impl Default for QueryOptimizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl QueryOptimizer {
     pub fn new() -> Self {
         QueryOptimizer {
@@ -220,24 +226,10 @@ impl QueryOptimizer {
                 selectivity,
                 child,
             } => {
-                let pushed_child = self.push_selections(*child);
-                // Check if the selection only references one relation
-                let rels = pushed_child.relations();
-                if rels.len() == 1 {
-                    // Selection can stay here (already pushed down)
-                    PlanNode::Selection {
-                        predicate,
-                        selectivity,
-                        child: Box::new(pushed_child),
-                    }
-                } else {
-                    // Try to push through join — keep selection where it is
-                    // but recurse into children
-                    PlanNode::Selection {
-                        predicate,
-                        selectivity,
-                        child: Box::new(pushed_child),
-                    }
+                let child = self.push_selections(*child);
+                match predicate_relations(&predicate) {
+                    Some(names) => sink(predicate, selectivity, &names, child),
+                    None => select(predicate, selectivity, child),
                 }
             }
             PlanNode::NestedLoopJoin {
@@ -253,97 +245,90 @@ impl QueryOptimizer {
                 columns,
                 child: Box::new(self.push_selections(*child)),
             },
+            PlanNode::HashJoin {
+                left,
+                right,
+                left_key,
+                right_key,
+            } => PlanNode::HashJoin {
+                left: Box::new(self.push_selections(*left)),
+                right: Box::new(self.push_selections(*right)),
+                left_key,
+                right_key,
+            },
+            PlanNode::SortMergeJoin {
+                left,
+                right,
+                left_key,
+                right_key,
+            } => PlanNode::SortMergeJoin {
+                left: Box::new(self.push_selections(*left)),
+                right: Box::new(self.push_selections(*right)),
+                left_key,
+                right_key,
+            },
             other => other,
         }
     }
 
-    /// Find optimal join order using dynamic programming.
-    /// Returns the best plan for joining all given relations.
+    /// The cheapest tree of hash joins over these relations, found by dynamic
+    /// programming. `None` for no names, an unknown name or more than 16.
+    ///
+    /// A plan's size changes the cost of joins above it, so each subset keeps
+    /// every plan that no other beats on both cost and size.
     pub fn optimize_join_order(&self, relation_names: &[String]) -> Option<PlanNode> {
-        if relation_names.is_empty() {
+        let n = relation_names.len();
+        if n == 0 || n > 16 {
             return None;
         }
 
-        // DP table: subset (as bitmask) -> best plan
-        let n = relation_names.len();
-        let mut dp: HashMap<usize, PlanNode> = HashMap::new();
-
-        // Base case: single relation scans
+        let mut dp: Vec<Vec<(f64, usize, PlanNode)>> = vec![Vec::new(); 1 << n];
         for (i, name) in relation_names.iter().enumerate() {
             let stats = self.relations.get(name)?;
             let plan = PlanNode::TableScan {
                 relation: name.clone(),
                 stats: stats.clone(),
             };
-            dp.insert(1 << i, plan);
+            dp[1 << i] = vec![(
+                plan.estimate_cost().total(),
+                plan.estimate_output_size(),
+                plan,
+            )];
         }
 
-        // Build up larger subsets
-        for size in 2..=n {
-            for subset in Self::subsets_of_size(n, size) {
-                // Try all ways to split subset into two non-empty parts
-                let mut best_plan: Option<(PlanNode, f64)> = None;
-
-                // Enumerate sub-subsets
-                let mut sub = (subset - 1) & subset;
-                while sub > 0 {
-                    let complement = subset ^ sub;
-                    if complement == 0 || !dp.contains_key(&sub) || !dp.contains_key(&complement) {
-                        sub = (sub - 1) & subset;
-                        continue;
-                    }
-
-                    let left_plan = dp.get(&sub).cloned().unwrap();
-                    let right_plan = dp.get(&complement).cloned().unwrap();
-
-                    // Try hash join (usually best for large datasets)
-                    let join_plan = PlanNode::HashJoin {
-                        left: Box::new(left_plan),
-                        right: Box::new(right_plan),
-                        left_key: "id".into(), // Default join key
-                        right_key: "id".into(),
-                    };
-
-                    let cost = join_plan.estimate_cost().total();
-
-                    match &best_plan {
-                        None => best_plan = Some((join_plan, cost)),
-                        Some((_, best_cost)) if cost < *best_cost => {
-                            best_plan = Some((join_plan, cost));
+        // Every proper subset is a smaller number, so it is filled already.
+        for subset in 1usize..1 << n {
+            if subset.is_power_of_two() {
+                continue;
+            }
+            let mut front: Vec<(f64, usize, PlanNode)> = Vec::new();
+            let mut sub = (subset - 1) & subset;
+            while sub > 0 {
+                for (_, _, left) in &dp[sub] {
+                    for (_, _, right) in &dp[subset ^ sub] {
+                        let plan = PlanNode::HashJoin {
+                            left: Box::new(left.clone()),
+                            right: Box::new(right.clone()),
+                            left_key: "id".into(), // Default join key
+                            right_key: "id".into(),
+                        };
+                        let cost = plan.estimate_cost().total();
+                        let size = plan.estimate_output_size();
+                        if !front.iter().any(|p| p.0 <= cost && p.1 <= size) {
+                            front.retain(|p| !(cost <= p.0 && size <= p.1));
+                            front.push((cost, size, plan));
                         }
-                        _ => {}
                     }
-
-                    sub = (sub - 1) & subset;
                 }
-
-                if let Some((plan, _)) = best_plan {
-                    dp.insert(subset, plan);
-                }
+                sub = (sub - 1) & subset;
             }
+            dp[subset] = front;
         }
 
-        let full_mask = (1 << n) - 1;
-        dp.remove(&full_mask)
-    }
-
-    /// Generate all bitmasks with exactly `k` bits set out of `n` positions.
-    fn subsets_of_size(n: usize, k: usize) -> Vec<usize> {
-        let mut result = Vec::new();
-        let full = 1usize << n;
-
-        let mut mask = (1 << k) - 1; // Smallest k-bit number
-        while mask < full {
-            result.push(mask);
-            // Gosper's hack to get next combination
-            let c = mask & mask.wrapping_neg();
-            let r = mask + c;
-            mask = (((r ^ mask) >> 2) / c) >> 1 | r;
-            if mask == 0 {
-                break;
-            }
-        }
-        result
+        dp.pop()?
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|p| p.2)
     }
 
     /// Choose the best join algorithm based on cost estimates.
@@ -386,17 +371,139 @@ impl QueryOptimizer {
             right_key: right_key.into(),
         };
 
-        let nlj_cost = nlj.estimate_cost().total();
+        let _nlj_cost = nlj.estimate_cost().total();
         let hj_cost = hj.estimate_cost().total();
         let smj_cost = smj.estimate_cost().total();
 
-        if l_size * r_size < 1000 {
+        if l_size.saturating_mul(r_size) < 1000 {
             nlj
         } else if hj_cost <= smj_cost {
             hj
         } else {
             smj
         }
+    }
+}
+
+/// The relations a predicate names, if every column in it is written as
+/// `relation.column`. Otherwise `None`: it cannot be moved safely.
+fn predicate_relations(predicate: &str) -> Option<Vec<String>> {
+    const WORDS: [&str; 9] = [
+        "and", "or", "not", "in", "is", "null", "like", "between", "true",
+    ];
+    // Drop quoted text, so that 'a.b' in a string names nothing.
+    let bare: String = predicate
+        .split(['\'', '"'])
+        .step_by(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut names = Vec::new();
+    for word in bare.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {
+        if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            continue;
+        }
+        match word.split_once('.') {
+            Some((relation, _)) => names.push(relation.to_string()),
+            None if WORDS.contains(&word.to_lowercase().as_str())
+                || word.eq_ignore_ascii_case("false") => {}
+            None => return None,
+        }
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+fn select(predicate: String, selectivity: f64, child: PlanNode) -> PlanNode {
+    PlanNode::Selection {
+        predicate,
+        selectivity,
+        child: Box::new(child),
+    }
+}
+
+/// Move a selection as far down as the relations it names allow.
+fn sink(predicate: String, selectivity: f64, names: &[String], plan: PlanNode) -> PlanNode {
+    let covers = |side: &PlanNode| {
+        let have = side.relations();
+        names.iter().all(|n| have.contains(n))
+    };
+    let touches = |side: &PlanNode| {
+        let have = side.relations();
+        names.iter().any(|n| have.contains(n))
+    };
+    let push = |side: Box<PlanNode>| Box::new(sink(predicate.clone(), selectivity, names, *side));
+    match plan {
+        PlanNode::NestedLoopJoin {
+            left,
+            right,
+            condition,
+        } if covers(&left) && !touches(&right) => PlanNode::NestedLoopJoin {
+            left: push(left),
+            right,
+            condition,
+        },
+        PlanNode::NestedLoopJoin {
+            left,
+            right,
+            condition,
+        } if covers(&right) && !touches(&left) => PlanNode::NestedLoopJoin {
+            left,
+            right: push(right),
+            condition,
+        },
+        PlanNode::HashJoin {
+            left,
+            right,
+            left_key,
+            right_key,
+        } if covers(&left) && !touches(&right) => PlanNode::HashJoin {
+            left: push(left),
+            right,
+            left_key,
+            right_key,
+        },
+        PlanNode::HashJoin {
+            left,
+            right,
+            left_key,
+            right_key,
+        } if covers(&right) && !touches(&left) => PlanNode::HashJoin {
+            left,
+            right: push(right),
+            left_key,
+            right_key,
+        },
+        PlanNode::SortMergeJoin {
+            left,
+            right,
+            left_key,
+            right_key,
+        } if covers(&left) && !touches(&right) => PlanNode::SortMergeJoin {
+            left: push(left),
+            right,
+            left_key,
+            right_key,
+        },
+        PlanNode::SortMergeJoin {
+            left,
+            right,
+            left_key,
+            right_key,
+        } if covers(&right) && !touches(&left) => PlanNode::SortMergeJoin {
+            left,
+            right: push(right),
+            left_key,
+            right_key,
+        },
+        PlanNode::Selection {
+            predicate: inner,
+            selectivity: inner_selectivity,
+            child,
+        } => select(inner, inner_selectivity, *push(child)),
+        PlanNode::Projection { columns, child } => PlanNode::Projection {
+            columns,
+            child: push(child),
+        },
+        other => select(predicate, selectivity, other),
     }
 }
 

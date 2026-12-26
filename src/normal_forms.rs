@@ -1,7 +1,7 @@
 //! Normal forms (1NF through BCNF), functional dependencies, and decomposition.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// A functional dependency X → Y.
@@ -59,53 +59,42 @@ pub fn closure(attrs: &HashSet<String>, fds: &[FD]) -> HashSet<String> {
 }
 
 /// Use BTreeSet for HashMap keys so they're hashable.
-type AttrSet = BTreeSet<String>;
+/// Subsets are enumerated, so larger schemas are not supported.
+const MAX_ATTRS: usize = 20;
 
-fn hashset_to_btreeset(s: &HashSet<String>) -> AttrSet {
-    s.iter().cloned().collect()
-}
-
-fn btreeset_to_hashset(s: &AttrSet) -> HashSet<String> {
-    s.iter().cloned().collect()
-}
-
-/// Compute all attribute closures (for key finding).
-fn attribute_closures_btree(
-    fds: &[FD],
-    all_attrs: &HashSet<String>,
-) -> HashMap<AttrSet, HashSet<String>> {
-    let mut result = HashMap::new();
-    let attrs: Vec<&String> = all_attrs.iter().collect();
-    let n = attrs.len();
-    for mask in 1u32..=(1 << n) - 1 {
-        let subset: HashSet<String> = (0..n)
-            .filter(|&i| mask & (1 << i) != 0)
-            .map(|i| attrs[i].clone())
-            .collect();
-        let cl = closure(&subset, fds);
-        result.insert(hashset_to_btreeset(&subset), cl);
+/// Every non-empty subset of `attrs` with its closure inside `attrs`, smallest
+/// first. Empty when there are too many attributes.
+fn subset_closures(fds: &[FD], attrs: &HashSet<String>) -> Vec<(HashSet<String>, HashSet<String>)> {
+    let mut names: Vec<&String> = attrs.iter().collect();
+    names.sort();
+    let n = names.len();
+    if n > MAX_ATTRS {
+        return Vec::new();
     }
-    result
+    let mut masks: Vec<u32> = (1u32..1 << n).collect();
+    masks.sort_by_key(|m| (m.count_ones(), *m));
+    masks
+        .into_iter()
+        .map(|mask| {
+            let subset: HashSet<String> = (0..n)
+                .filter(|&i| mask & (1 << i) != 0)
+                .map(|i| names[i].clone())
+                .collect();
+            let inside = closure(&subset, fds).intersection(attrs).cloned().collect();
+            (subset, inside)
+        })
+        .collect()
 }
 
 /// Find all candidate keys for a relation given its FDs.
 pub fn candidate_keys(fds: &[FD], all_attrs: &HashSet<String>) -> Vec<HashSet<String>> {
-    let closures = attribute_closures_btree(fds, all_attrs);
     let mut keys: Vec<HashSet<String>> = Vec::new();
-
-    for (subset, cl) in &closures {
-        let subset_hs = btreeset_to_hashset(subset);
-        if cl == all_attrs {
-            // Check minimality: no proper subset is also a key
-            let is_minimal = keys.iter().all(|k| !k.is_subset(&subset_hs));
-            if is_minimal {
-                // Remove any existing keys that this one subsumes
-                keys.retain(|k| !subset_hs.is_subset(k));
-                keys.push(subset_hs);
-            }
+    // Smallest first, so a superkey with no key inside it is itself a key.
+    for (subset, cl) in subset_closures(fds, all_attrs) {
+        if cl == *all_attrs && !keys.iter().any(|k| k.is_subset(&subset)) {
+            keys.push(subset);
         }
     }
-
     keys
 }
 
@@ -116,125 +105,73 @@ pub fn is_1nf(schema: &[String]) -> bool {
 
 /// Check if a relation is in 2NF.
 pub fn is_2nf(fds: &[FD], all_attrs: &HashSet<String>) -> bool {
-    if !is_1nf(&all_attrs.iter().cloned().collect::<Vec<_>>()) {
+    if !is_1nf(&all_attrs.iter().cloned().collect::<Vec<_>>()) || all_attrs.len() > MAX_ATTRS {
         return false;
     }
-
     let keys = candidate_keys(fds, all_attrs);
-    let prime_attrs: HashSet<String> = keys.iter().flat_map(|k| k.iter().cloned()).collect();
-
-    for fd in fds {
-        if fd.is_trivial() {
-            continue;
-        }
-        for key in &keys {
-            if fd.lhs.is_subset(key) && fd.lhs != *key {
-                let non_prime: HashSet<String> = fd.rhs.difference(&prime_attrs).cloned().collect();
-                if !non_prime.is_empty() {
-                    return false;
-                }
-            }
-        }
-    }
-
-    true
+    let prime: HashSet<String> = keys.iter().flatten().cloned().collect();
+    // No proper part of a key may determine a non-prime attribute, even
+    // through other dependencies.
+    subset_closures(fds, all_attrs).iter().all(|(part, cl)| {
+        !keys.iter().any(|k| part.is_subset(k) && part != k)
+            || cl.difference(part).all(|a| prime.contains(a))
+    })
 }
 
-/// Check if a relation is in 3NF.
+/// Check third normal form. False above 20 attributes (not supported).
 pub fn is_3nf(fds: &[FD], all_attrs: &HashSet<String>) -> bool {
-    let keys = candidate_keys(fds, all_attrs);
-    let superkeys: Vec<HashSet<String>> = {
-        let closures = attribute_closures_btree(fds, all_attrs);
-        closures
-            .into_iter()
-            .filter(|(_, cl)| cl == all_attrs)
-            .map(|(subset, _)| btreeset_to_hashset(&subset))
-            .collect()
-    };
-    let prime_attrs: HashSet<String> = keys.iter().flat_map(|k| k.iter().cloned()).collect();
-
-    for fd in fds {
-        if fd.is_trivial() {
-            continue;
-        }
-        let x_is_superkey = superkeys.iter().any(|sk| *sk == fd.lhs);
-        let y_is_prime = fd.rhs.is_subset(&prime_attrs);
-
-        if !x_is_superkey && !y_is_prime {
-            return false;
-        }
+    if all_attrs.len() > MAX_ATTRS {
+        return false;
     }
-
-    true
+    let keys = candidate_keys(fds, all_attrs);
+    let prime: HashSet<String> = keys.iter().flatten().cloned().collect();
+    fds.iter().all(|fd| {
+        fd.is_trivial()
+            || all_attrs.is_subset(&closure(&fd.lhs, fds))
+            || fd.rhs.difference(&fd.lhs).all(|a| prime.contains(a))
+    })
 }
 
-/// Check if a relation is in BCNF.
+/// Check Boyce-Codd normal form. False above 20 attributes (not supported).
 pub fn is_bcnf(fds: &[FD], all_attrs: &HashSet<String>) -> bool {
-    let superkeys: Vec<HashSet<String>> = {
-        let closures = attribute_closures_btree(fds, all_attrs);
-        closures
-            .into_iter()
-            .filter(|(_, cl)| cl == all_attrs)
-            .map(|(subset, _)| btreeset_to_hashset(&subset))
-            .collect()
-    };
-
-    for fd in fds {
-        if fd.is_trivial() {
-            continue;
-        }
-        if !superkeys.iter().any(|sk| *sk == fd.lhs) {
-            return false;
-        }
-    }
-
-    true
+    all_attrs.len() <= MAX_ATTRS
+        && fds
+            .iter()
+            .all(|fd| fd.is_trivial() || all_attrs.is_subset(&closure(&fd.lhs, fds)))
 }
 
 /// BCNF decomposition.
 pub fn decompose_bcnf(all_attrs: &HashSet<String>, fds: &[FD]) -> Vec<(HashSet<String>, Vec<FD>)> {
+    if all_attrs.len() > MAX_ATTRS {
+        return Vec::new();
+    }
     let mut result = Vec::new();
-    let mut queue = vec![(all_attrs.clone(), fds.to_vec())];
+    let mut queue = vec![all_attrs.clone()];
 
-    while let Some((attrs, rel_fds)) = queue.pop() {
-        let superkeys: Vec<HashSet<String>> = {
-            let closures = attribute_closures_btree(&rel_fds, &attrs);
-            closures
-                .into_iter()
-                .filter(|(_, cl)| cl == &attrs)
-                .map(|(subset, _)| btreeset_to_hashset(&subset))
-                .collect()
-        };
-
-        let violator = rel_fds
+    while let Some(attrs) = queue.pop() {
+        // What the original dependencies imply inside this relation, including
+        // what follows through attributes that are no longer in it.
+        let closures = subset_closures(fds, &attrs);
+        let violator = closures
             .iter()
-            .find(|fd| !fd.is_trivial() && !superkeys.iter().any(|sk| *sk == fd.lhs));
+            .find(|(x, cl)| cl.len() > x.len() && cl.len() < attrs.len());
 
         match violator {
             None => {
-                result.push((attrs, rel_fds));
+                let projected: Vec<FD> = closures
+                    .iter()
+                    .filter(|(x, cl)| cl.len() > x.len())
+                    .map(|(x, cl)| FD {
+                        lhs: x.clone(),
+                        rhs: cl.difference(x).cloned().collect(),
+                    })
+                    .collect();
+                result.push((attrs, compute_minimal_cover(&projected)));
             }
-            Some(fd) => {
-                let r1: HashSet<String> = fd.lhs.union(&fd.rhs).cloned().collect();
-                let r2: HashSet<String> = attrs.difference(&fd.rhs).cloned().collect();
-
-                let r1_fds: Vec<FD> = rel_fds
-                    .iter()
-                    .filter(|f| f.lhs.is_subset(&r1) && f.rhs.is_subset(&r1))
-                    .cloned()
-                    .collect();
-                let r2_fds: Vec<FD> = rel_fds
-                    .iter()
-                    .filter(|f| f.lhs.is_subset(&r2) && f.rhs.is_subset(&r2))
-                    .cloned()
-                    .collect();
-
-                if !r1.is_empty() && !r2.is_empty() {
-                    queue.push((r1, r1_fds));
-                    queue.push((r2, r2_fds));
-                } else {
-                    result.push((attrs, rel_fds));
-                }
+            Some((x, cl)) => {
+                let rest = attrs.difference(cl).cloned();
+                queue.push(cl.clone());
+                queue.push(x.iter().cloned().chain(rest).collect());
             }
         }
     }
@@ -244,6 +181,9 @@ pub fn decompose_bcnf(all_attrs: &HashSet<String>, fds: &[FD]) -> Vec<(HashSet<S
 
 /// 3NF synthesis.
 pub fn decompose_3nf(all_attrs: &HashSet<String>, fds: &[FD]) -> Vec<HashSet<String>> {
+    if all_attrs.len() > MAX_ATTRS {
+        return Vec::new();
+    }
     let minimal_cover = compute_minimal_cover(fds);
     let mut result = Vec::new();
 

@@ -113,12 +113,68 @@ impl Schedule {
         }
     }
 
-    /// Check if the schedule is view-serializable (basic check).
-    /// For simplicity, we check if the schedule is conflict-serializable
-    /// (which implies view-serializability).
+    /// True if the schedule is shown to be view serializable. See
+    /// [`Schedule::view_serializability`]; an undecided schedule gives false.
     pub fn is_view_serializable(&self) -> bool {
-        self.is_conflict_serializable()
+        self.view_serializability().unwrap_or(false)
     }
+
+    /// Whether some serial order has the same reads-from and final writes.
+    /// `None` when there are more than 8 transactions and the schedule is not
+    /// conflict serializable: the search is exponential and is not tried.
+    pub fn view_serializability(&self) -> Option<bool> {
+        if self.is_conflict_serializable() {
+            return Some(true);
+        }
+        let mut txns: Vec<usize> = self.transactions().into_iter().collect();
+        txns.sort_unstable();
+        if txns.len() > 8 {
+            return None;
+        }
+        let want = view(&self.operations.iter().collect::<Vec<_>>());
+        Some(some_order(&mut txns, 0, &mut |order| {
+            let serial: Vec<&Operation> = order
+                .iter()
+                .flat_map(|&t| self.operations.iter().filter(move |op| op.txn() == t))
+                .collect();
+            view(&serial) == want
+        }))
+    }
+}
+
+/// An operation, named by its transaction and place within it.
+type OpId = (usize, usize);
+
+/// What each read sees (`None` is the initial value) and who writes each item
+/// last.
+fn view<'a>(ops: &[&'a Operation]) -> (HashMap<OpId, Option<OpId>>, HashMap<&'a str, OpId>) {
+    let mut count: HashMap<usize, usize> = HashMap::new();
+    let mut last: HashMap<&str, OpId> = HashMap::new();
+    let mut reads = HashMap::new();
+    for &op in ops {
+        let place = count.entry(op.txn()).or_insert(0);
+        let id = (op.txn(), *place);
+        *place += 1;
+        if op.is_read() {
+            reads.insert(id, last.get(op.item()).copied());
+        } else {
+            last.insert(op.item(), id);
+        }
+    }
+    (reads, last)
+}
+
+/// Does `test` hold for any permutation of `items[from..]`?
+fn some_order(items: &mut [usize], from: usize, test: &mut dyn FnMut(&[usize]) -> bool) -> bool {
+    if from >= items.len() {
+        return test(items);
+    }
+    (from..items.len()).any(|i| {
+        items.swap(from, i);
+        let found = some_order(items, from + 1, test);
+        items.swap(from, i);
+        found
+    })
 }
 
 /// Precedence (serializability) graph for checking conflict serializability.
@@ -126,6 +182,12 @@ impl Schedule {
 pub struct PrecedenceGraph {
     pub nodes: HashSet<usize>,
     pub edges: HashSet<(usize, usize)>,
+}
+
+impl Default for PrecedenceGraph {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PrecedenceGraph {
@@ -153,10 +215,8 @@ impl PrecedenceGraph {
         let mut black: HashSet<usize> = HashSet::new();
 
         for node in &self.nodes {
-            if white.contains(node) {
-                if self.dfs_cycle(*node, &mut white, &mut gray, &mut black) {
-                    return true;
-                }
+            if white.contains(node) && self.dfs_cycle(*node, &mut white, &mut gray, &mut black) {
+                return true;
             }
         }
         false

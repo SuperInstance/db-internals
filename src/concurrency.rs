@@ -27,6 +27,12 @@ pub struct TwoPhaseLocking {
     txn_locks: HashMap<usize, Vec<(String, LockType)>>,
 }
 
+impl Default for TwoPhaseLocking {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TwoPhaseLocking {
     pub fn new() -> Self {
         TwoPhaseLocking {
@@ -180,6 +186,12 @@ pub struct TimestampOrdering {
     /// Write timestamp for each item (timestamp of transaction that wrote it).
     write_ts: HashMap<String, u64>,
     next_ts: u64,
+}
+
+impl Default for TimestampOrdering {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TimestampOrdering {

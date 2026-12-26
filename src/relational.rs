@@ -151,11 +151,7 @@ impl Relation {
             .schema
             .iter()
             .enumerate()
-            .filter_map(|(i, name)| {
-                other
-                    .column_index(name)
-                    .map(|j| (i, j))
-            })
+            .filter_map(|(i, name)| other.column_index(name).map(|j| (i, j)))
             .collect();
 
         if common.is_empty() {
@@ -164,7 +160,10 @@ impl Relation {
         }
 
         // Build output schema: all from self + non-common from other
-        let common_names: Vec<String> = common.iter().map(|(i, _)| self.schema[*i].clone()).collect();
+        let common_names: Vec<String> = common
+            .iter()
+            .map(|(i, _)| self.schema[*i].clone())
+            .collect();
         let other_extras: Vec<(usize, String)> = other
             .schema
             .iter()
@@ -181,9 +180,7 @@ impl Relation {
         let mut out_tuples = Vec::new();
         for t1 in &self.tuples {
             for t2 in &other.tuples {
-                let matches = common
-                    .iter()
-                    .all(|(i, j)| t1.values[*i] == t2.values[*j]);
+                let matches = common.iter().all(|(i, j)| t1.values[*i] == t2.values[*j]);
                 if matches {
                     let mut vals = t1.values.clone();
                     for (j, _) in &other_extras {
@@ -216,12 +213,8 @@ impl Relation {
         for t1 in &self.tuples {
             for t2 in &other.tuples {
                 if predicate(t1, t2) {
-                    let vals: Vec<Value> = t1
-                        .values
-                        .iter()
-                        .chain(t2.values.iter())
-                        .cloned()
-                        .collect();
+                    let vals: Vec<Value> =
+                        t1.values.iter().chain(t2.values.iter()).cloned().collect();
                     tuples.push(Tuple::new(vals));
                 }
             }
@@ -245,12 +238,7 @@ impl Relation {
         let mut tuples = Vec::new();
         for t1 in &self.tuples {
             for t2 in &other.tuples {
-                let vals: Vec<Value> = t1
-                    .values
-                    .iter()
-                    .chain(t2.values.iter())
-                    .cloned()
-                    .collect();
+                let vals: Vec<Value> = t1.values.iter().chain(t2.values.iter()).cloned().collect();
                 tuples.push(Tuple::new(vals));
             }
         }
@@ -303,7 +291,10 @@ impl Relation {
 
     /// Intersection: self ∩ other.
     pub fn intersection(&self, other: &Relation) -> Relation {
-        assert_eq!(self.schema, other.schema, "Schema mismatch for intersection");
+        assert_eq!(
+            self.schema, other.schema,
+            "Schema mismatch for intersection"
+        );
         let tuples: Vec<Tuple> = self
             .tuples
             .iter()
@@ -325,9 +316,21 @@ mod tests {
         Relation::with_tuples(
             vec!["id".into(), "name".into(), "dept".into()],
             vec![
-                Tuple::new(vec![Value::Int(1), Value::Text("Alice".into()), Value::Text("Eng".into())]),
-                Tuple::new(vec![Value::Int(2), Value::Text("Bob".into()), Value::Text("Sales".into())]),
-                Tuple::new(vec![Value::Int(3), Value::Text("Carol".into()), Value::Text("Eng".into())]),
+                Tuple::new(vec![
+                    Value::Int(1),
+                    Value::Text("Alice".into()),
+                    Value::Text("Eng".into()),
+                ]),
+                Tuple::new(vec![
+                    Value::Int(2),
+                    Value::Text("Bob".into()),
+                    Value::Text("Sales".into()),
+                ]),
+                Tuple::new(vec![
+                    Value::Int(3),
+                    Value::Text("Carol".into()),
+                    Value::Text("Eng".into()),
+                ]),
             ],
         )
     }
@@ -397,11 +400,17 @@ mod tests {
     fn test_union() {
         let r1 = Relation::with_tuples(
             vec!["a".into()],
-            vec![Tuple::new(vec![Value::Int(1)]), Tuple::new(vec![Value::Int(2)])],
+            vec![
+                Tuple::new(vec![Value::Int(1)]),
+                Tuple::new(vec![Value::Int(2)]),
+            ],
         );
         let r2 = Relation::with_tuples(
             vec!["a".into()],
-            vec![Tuple::new(vec![Value::Int(2)]), Tuple::new(vec![Value::Int(3)])],
+            vec![
+                Tuple::new(vec![Value::Int(2)]),
+                Tuple::new(vec![Value::Int(3)]),
+            ],
         );
         let u = r1.union(&r2);
         assert_eq!(u.cardinality(), 3);
@@ -411,11 +420,17 @@ mod tests {
     fn test_difference() {
         let r1 = Relation::with_tuples(
             vec!["a".into()],
-            vec![Tuple::new(vec![Value::Int(1)]), Tuple::new(vec![Value::Int(2)])],
+            vec![
+                Tuple::new(vec![Value::Int(1)]),
+                Tuple::new(vec![Value::Int(2)]),
+            ],
         );
         let r2 = Relation::with_tuples(
             vec!["a".into()],
-            vec![Tuple::new(vec![Value::Int(2)]), Tuple::new(vec![Value::Int(3)])],
+            vec![
+                Tuple::new(vec![Value::Int(2)]),
+                Tuple::new(vec![Value::Int(3)]),
+            ],
         );
         let d = r1.difference(&r2);
         assert_eq!(d.cardinality(), 1);
@@ -436,11 +451,17 @@ mod tests {
     fn test_intersection() {
         let r1 = Relation::with_tuples(
             vec!["a".into()],
-            vec![Tuple::new(vec![Value::Int(1)]), Tuple::new(vec![Value::Int(2)])],
+            vec![
+                Tuple::new(vec![Value::Int(1)]),
+                Tuple::new(vec![Value::Int(2)]),
+            ],
         );
         let r2 = Relation::with_tuples(
             vec!["a".into()],
-            vec![Tuple::new(vec![Value::Int(2)]), Tuple::new(vec![Value::Int(3)])],
+            vec![
+                Tuple::new(vec![Value::Int(2)]),
+                Tuple::new(vec![Value::Int(3)]),
+            ],
         );
         let i = r1.intersection(&r2);
         assert_eq!(i.cardinality(), 1);
@@ -452,7 +473,10 @@ mod tests {
         let r1 = Relation::with_tuples(vec!["x".into()], vec![Tuple::new(vec![Value::Int(1)])]);
         let r2 = Relation::with_tuples(
             vec!["y".into()],
-            vec![Tuple::new(vec![Value::Int(10)]), Tuple::new(vec![Value::Int(20)])],
+            vec![
+                Tuple::new(vec![Value::Int(10)]),
+                Tuple::new(vec![Value::Int(20)]),
+            ],
         );
         let cp = r1.cross_product(&r2);
         assert_eq!(cp.cardinality(), 2);

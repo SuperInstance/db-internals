@@ -6,7 +6,7 @@ use std::collections::HashMap;
 /// Lock type.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum LockType {
-    Shared,  // Read lock
+    Shared,    // Read lock
     Exclusive, // Write lock
 }
 
@@ -25,6 +25,12 @@ pub struct TwoPhaseLocking {
     phase: HashMap<usize, bool>, // true = growing, false = shrinking
     /// Tracks locks held by each transaction.
     txn_locks: HashMap<usize, Vec<(String, LockType)>>,
+}
+
+impl Default for TwoPhaseLocking {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TwoPhaseLocking {
@@ -80,7 +86,9 @@ impl TwoPhaseLocking {
                             }
                             return LockResult::Granted;
                         } else {
-                            return LockResult::Denied("Cannot upgrade: other shared holders".into());
+                            return LockResult::Denied(
+                                "Cannot upgrade: other shared holders".into(),
+                            );
                         }
                     }
                     // Already have sufficient lock
@@ -180,6 +188,12 @@ pub struct TimestampOrdering {
     next_ts: u64,
 }
 
+impl Default for TimestampOrdering {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TimestampOrdering {
     pub fn new() -> Self {
         TimestampOrdering {
@@ -252,7 +266,10 @@ mod tests {
     fn test_2pl_basic() {
         let mut cc = TwoPhaseLocking::new();
         assert_eq!(cc.lock(1, "A", LockType::Exclusive), LockResult::Granted);
-        assert_eq!(cc.lock(2, "A", LockType::Shared), LockResult::Denied("Lock conflict on A".into()));
+        assert_eq!(
+            cc.lock(2, "A", LockType::Shared),
+            LockResult::Denied("Lock conflict on A".into())
+        );
         assert!(cc.holds_lock(1, "A"));
         assert!(!cc.holds_lock(2, "A"));
     }

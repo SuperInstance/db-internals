@@ -1,7 +1,7 @@
 //! Recovery: Write-Ahead Logging (WAL) basics and ARIES-style redo/undo.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A log record in the WAL.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +69,12 @@ pub struct WAL {
     page_lsn: HashMap<usize, u64>,
 }
 
+impl Default for WAL {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WAL {
     pub fn new() -> Self {
         WAL {
@@ -130,7 +136,8 @@ impl WAL {
 
     pub fn checkpoint(&mut self, active_txns: Vec<usize>) -> u64 {
         let lsn = self.alloc_lsn();
-        self.records.push(LogRecord::Checkpoint { lsn, active_txns });
+        self.records
+            .push(LogRecord::Checkpoint { lsn, active_txns });
         lsn
     }
 
@@ -168,60 +175,47 @@ impl WAL {
         self.page_lsn.get(&page_id).copied()
     }
 
-    /// ARIES Analysis phase: identify dirty pages and active transactions at crash.
+    /// ARIES analysis: which transactions lost and which pages were written.
+    ///
+    /// The whole log is read. A checkpoint here records no dirty page table,
+    /// so nothing before it can be assumed to be on disk.
     pub fn analyze(&self) -> AnalysisResult {
         let mut active_txns: HashMap<usize, u64> = HashMap::new(); // txn -> last lsn
         let mut dirty_pages: HashMap<usize, u64> = HashMap::new(); // page_id -> rec_lsn
         let mut committed: HashSet<usize> = HashSet::new();
         let mut aborted: HashSet<usize> = HashSet::new();
 
-        // Find last checkpoint
-        let checkpoint_lsn = self
-            .records
-            .iter()
-            .rev()
-            .find_map(|r| match r {
-                LogRecord::Checkpoint { lsn, active_txns: txns } => Some((*lsn, txns.clone())),
-                _ => None,
-            });
-
-        let start_idx = if let Some((cp_lsn, cp_txns)) = &checkpoint_lsn {
-            // Initialize active txns from checkpoint
-            for &txn in cp_txns {
-                active_txns.insert(txn, 0);
-            }
-            self.records.iter().position(|r| r.lsn() == *cp_lsn).unwrap_or(0)
-        } else {
-            0
-        };
-
-        use std::collections::HashSet;
-        for record in &self.records[start_idx..] {
+        for record in &self.records {
             match record {
                 LogRecord::Begin { lsn, txn } => {
                     active_txns.insert(*txn, *lsn);
                 }
-                LogRecord::Update { lsn, txn, page_id, .. } => {
-                    if active_txns.contains_key(txn) {
-                        active_txns.insert(*txn, *lsn);
-                        dirty_pages.entry(*page_id).or_insert(*lsn);
-                    }
+                LogRecord::Update {
+                    lsn, txn, page_id, ..
                 }
-                LogRecord::Commit { lsn, txn } => {
+                | LogRecord::CLR {
+                    lsn, txn, page_id, ..
+                } => {
+                    active_txns.insert(*txn, *lsn);
+                    dirty_pages.entry(*page_id).or_insert(*lsn);
+                }
+                LogRecord::Commit { txn, .. } => {
                     active_txns.remove(txn);
                     committed.insert(*txn);
                 }
-                LogRecord::Abort { lsn, txn } => {
+                LogRecord::Abort { txn, .. } => {
                     active_txns.remove(txn);
                     aborted.insert(*txn);
                 }
-                LogRecord::CLR { lsn, txn, page_id, .. } => {
-                    if active_txns.contains_key(txn) {
-                        active_txns.insert(*txn, *lsn);
-                        dirty_pages.entry(*page_id).or_insert(*lsn);
+                LogRecord::Checkpoint {
+                    active_txns: txns, ..
+                } => {
+                    for &txn in txns {
+                        if !committed.contains(&txn) && !aborted.contains(&txn) {
+                            active_txns.entry(txn).or_insert(0);
+                        }
                     }
                 }
-                LogRecord::Checkpoint { .. } => {}
             }
         }
 
@@ -233,116 +227,142 @@ impl WAL {
         }
     }
 
-    /// ARIES Redo phase: replay all updates for dirty pages.
+    /// Redo: repeat history from the start of the log. An `Abort` record rolls
+    /// its transaction back at that point, so later writes are not disturbed.
     pub fn redo(&self, analysis: &AnalysisResult, pages: &mut HashMap<usize, Vec<u8>>) {
-        let min_rec_lsn = analysis
-            .dirty_pages
-            .values()
-            .min()
-            .copied()
-            .unwrap_or(0);
-
+        // Updates not yet compensated, per transaction.
+        let mut open: HashMap<usize, Vec<&LogRecord>> = HashMap::new();
         for record in &self.records {
-            if record.lsn() < min_rec_lsn {
-                continue;
-            }
-
             match record {
+                LogRecord::Begin { txn, .. } | LogRecord::Commit { txn, .. } => {
+                    open.remove(txn);
+                }
                 LogRecord::Update {
-                    lsn,
+                    txn,
                     page_id,
                     offset,
                     after,
                     ..
                 } => {
+                    open.entry(*txn).or_default().push(record);
                     if analysis.dirty_pages.contains_key(page_id) {
-                        let page = pages.entry(*page_id).or_insert_with(|| Vec::new());
-                        // Ensure page is large enough
-                        while page.len() < offset + after.len() {
-                            page.push(0);
-                        }
-                        page[*offset..*offset + after.len()].copy_from_slice(after);
+                        write_at(pages, *page_id, *offset, after);
                     }
                 }
                 LogRecord::CLR {
-                    lsn,
+                    txn,
                     page_id,
                     offset,
                     after,
                     ..
                 } => {
+                    open.entry(*txn).or_default().pop();
                     if analysis.dirty_pages.contains_key(page_id) {
-                        let page = pages.entry(*page_id).or_insert_with(|| Vec::new());
-                        while page.len() < offset + after.len() {
-                            page.push(0);
-                        }
-                        page[*offset..*offset + after.len()].copy_from_slice(after);
+                        write_at(pages, *page_id, *offset, after);
                     }
                 }
-                _ => {}
+                LogRecord::Abort { txn, .. } => {
+                    for update in open.remove(txn).unwrap_or_default().into_iter().rev() {
+                        if let Some((page_id, offset, image)) = before_image(update) {
+                            if analysis.dirty_pages.contains_key(&page_id) {
+                                write_at(pages, page_id, offset, &image);
+                            }
+                        }
+                    }
+                }
+                LogRecord::Checkpoint { .. } => {}
             }
         }
     }
 
-    /// ARIES Undo phase: reverse all updates for loser transactions.
-    pub fn undo(&mut self, analysis: &AnalysisResult, pages: &mut HashMap<usize, Vec<u8>>) -> Vec<LogRecord> {
-        let mut clrs = Vec::new();
-
-        // Get loser transactions
-        let losers: Vec<usize> = analysis
-            .active_txns
-            .keys()
-            .copied()
-            .collect();
-
-        for txn in &losers {
-            // Collect undo info first to avoid borrow conflict
-            let undo_ops: Vec<(usize, usize, Vec<u8>)> = self
-                .records
-                .iter()
-                .rev()
-                .filter_map(|r| match r {
-                    LogRecord::Update { page_id, offset, before, .. } if r.txn() == Some(*txn) => {
-                        Some((*page_id, *offset, before.clone()))
-                    }
-                    _ => None
-                })
-                .collect();
-
-            for (page_id, offset, before) in undo_ops {
-                // Apply undo (restore before image)
-                if let Some(page) = pages.get_mut(&page_id) {
-                    if page.len() >= offset + before.len() {
-                        page[offset..offset + before.len()].copy_from_slice(&before);
-                    }
-                }
-
-                // Write a CLR
-                let clr_lsn = self.next_lsn;
-                self.next_lsn += 1;
-                let clr = LogRecord::CLR {
-                    lsn: clr_lsn,
-                    txn: *txn,
-                    undo_next_lsn: None,
-                    page_id,
-                    offset,
-                    after: before,
-                };
-                clrs.push(clr.clone());
-                self.records.push(clr);
+    /// Undo the losers' updates, newest first across all of them, logging a
+    /// CLR for each. Assumes strict two-phase locking: no other transaction
+    /// wrote the same bytes after a loser did.
+    pub fn undo(
+        &mut self,
+        analysis: &AnalysisResult,
+        pages: &mut HashMap<usize, Vec<u8>>,
+    ) -> Vec<LogRecord> {
+        let mut open: HashMap<usize, Vec<LogRecord>> = HashMap::new();
+        for record in &self.records {
+            let Some(txn) = record.txn() else { continue };
+            if !analysis.active_txns.contains_key(&txn) {
+                continue;
             }
+            match record {
+                LogRecord::Update { .. } => open.entry(txn).or_default().push(record.clone()),
+                LogRecord::CLR { .. } => {
+                    open.entry(txn).or_default().pop();
+                }
+                LogRecord::Begin { .. } | LogRecord::Commit { .. } | LogRecord::Abort { .. } => {
+                    open.remove(&txn);
+                }
+                LogRecord::Checkpoint { .. } => {}
+            }
+        }
 
-            // Write abort record
-            let lsn = self.next_lsn;
-            self.next_lsn += 1;
-            self.records.push(LogRecord::Abort { lsn, txn: *txn });
+        let mut work: Vec<(u64, usize, Option<u64>, LogRecord)> = Vec::new();
+        for (&txn, updates) in &open {
+            let mut previous = None;
+            for update in updates {
+                work.push((update.lsn(), txn, previous, update.clone()));
+                previous = Some(update.lsn());
+            }
+        }
+        work.sort_by_key(|w| std::cmp::Reverse(w.0));
+
+        let mut clrs = Vec::new();
+        for (_, txn, undo_next_lsn, update) in work {
+            if let Some((page_id, offset, image)) = before_image(&update) {
+                write_at(pages, page_id, offset, &image);
+                self.clr(txn, undo_next_lsn, page_id, offset, image);
+                clrs.extend(self.records.last().cloned());
+            }
+        }
+
+        let mut losers: Vec<usize> = analysis.active_txns.keys().copied().collect();
+        losers.sort_unstable();
+        for txn in losers {
+            self.abort(txn);
         }
 
         clrs
     }
 }
 
-use std::collections::HashSet;
+/// The page, offset and bytes that reverse an update. A shorter `before` than
+/// `after` is padded with zeros.
+fn before_image(record: &LogRecord) -> Option<(usize, usize, Vec<u8>)> {
+    match record {
+        LogRecord::Update {
+            page_id,
+            offset,
+            before,
+            after,
+            ..
+        } => {
+            let mut image = before.clone();
+            image.resize(before.len().max(after.len()), 0);
+            Some((*page_id, *offset, image))
+        }
+        _ => None,
+    }
+}
+
+/// Largest page this simulation will grow.
+const MAX_PAGE: usize = 1 << 24;
+
+/// Write `bytes` into a page, growing it. A write past `MAX_PAGE` is ignored.
+fn write_at(pages: &mut HashMap<usize, Vec<u8>>, page_id: usize, offset: usize, bytes: &[u8]) {
+    let Some(end) = offset.checked_add(bytes.len()).filter(|&e| e <= MAX_PAGE) else {
+        return;
+    };
+    let page = pages.entry(page_id).or_default();
+    if page.len() < end {
+        page.resize(end, 0);
+    }
+    page[offset..end].copy_from_slice(bytes);
+}
 
 /// Result of the analysis phase.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -388,7 +408,7 @@ mod tests {
         wal.update(1, 0, 0, vec![0], vec![1]); // T1 updates page 0
         wal.commit(1);
         wal.update(2, 1, 0, vec![0], vec![2]); // T2 updates page 1
-        // T2 is still active (no commit)
+                                               // T2 is still active (no commit)
 
         let analysis = wal.analyze();
         assert!(analysis.committed.contains(&1));
@@ -451,10 +471,13 @@ mod tests {
         let analysis = wal.analyze();
         let mut pages = HashMap::new();
         wal.redo(&analysis, &mut pages);
-        let clrs = wal.undo(&analysis, &mut pages);
+        let _clrs = wal.undo(&analysis, &mut pages);
 
         // Verify CLR was written
-        let has_clr = wal.records().iter().any(|r| matches!(r, LogRecord::CLR { .. }));
+        let has_clr = wal
+            .records()
+            .iter()
+            .any(|r| matches!(r, LogRecord::CLR { .. }));
         assert!(has_clr);
     }
 }

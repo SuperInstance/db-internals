@@ -130,7 +130,8 @@ impl WAL {
 
     pub fn checkpoint(&mut self, active_txns: Vec<usize>) -> u64 {
         let lsn = self.alloc_lsn();
-        self.records.push(LogRecord::Checkpoint { lsn, active_txns });
+        self.records
+            .push(LogRecord::Checkpoint { lsn, active_txns });
         lsn
     }
 
@@ -176,21 +177,23 @@ impl WAL {
         let mut aborted: HashSet<usize> = HashSet::new();
 
         // Find last checkpoint
-        let checkpoint_lsn = self
-            .records
-            .iter()
-            .rev()
-            .find_map(|r| match r {
-                LogRecord::Checkpoint { lsn, active_txns: txns } => Some((*lsn, txns.clone())),
-                _ => None,
-            });
+        let checkpoint_lsn = self.records.iter().rev().find_map(|r| match r {
+            LogRecord::Checkpoint {
+                lsn,
+                active_txns: txns,
+            } => Some((*lsn, txns.clone())),
+            _ => None,
+        });
 
         let start_idx = if let Some((cp_lsn, cp_txns)) = &checkpoint_lsn {
             // Initialize active txns from checkpoint
             for &txn in cp_txns {
                 active_txns.insert(txn, 0);
             }
-            self.records.iter().position(|r| r.lsn() == *cp_lsn).unwrap_or(0)
+            self.records
+                .iter()
+                .position(|r| r.lsn() == *cp_lsn)
+                .unwrap_or(0)
         } else {
             0
         };
@@ -201,7 +204,9 @@ impl WAL {
                 LogRecord::Begin { lsn, txn } => {
                     active_txns.insert(*txn, *lsn);
                 }
-                LogRecord::Update { lsn, txn, page_id, .. } => {
+                LogRecord::Update {
+                    lsn, txn, page_id, ..
+                } => {
                     if active_txns.contains_key(txn) {
                         active_txns.insert(*txn, *lsn);
                         dirty_pages.entry(*page_id).or_insert(*lsn);
@@ -215,7 +220,9 @@ impl WAL {
                     active_txns.remove(txn);
                     aborted.insert(*txn);
                 }
-                LogRecord::CLR { lsn, txn, page_id, .. } => {
+                LogRecord::CLR {
+                    lsn, txn, page_id, ..
+                } => {
                     if active_txns.contains_key(txn) {
                         active_txns.insert(*txn, *lsn);
                         dirty_pages.entry(*page_id).or_insert(*lsn);
@@ -235,12 +242,7 @@ impl WAL {
 
     /// ARIES Redo phase: replay all updates for dirty pages.
     pub fn redo(&self, analysis: &AnalysisResult, pages: &mut HashMap<usize, Vec<u8>>) {
-        let min_rec_lsn = analysis
-            .dirty_pages
-            .values()
-            .min()
-            .copied()
-            .unwrap_or(0);
+        let min_rec_lsn = analysis.dirty_pages.values().min().copied().unwrap_or(0);
 
         for record in &self.records {
             if record.lsn() < min_rec_lsn {
@@ -285,15 +287,15 @@ impl WAL {
     }
 
     /// ARIES Undo phase: reverse all updates for loser transactions.
-    pub fn undo(&mut self, analysis: &AnalysisResult, pages: &mut HashMap<usize, Vec<u8>>) -> Vec<LogRecord> {
+    pub fn undo(
+        &mut self,
+        analysis: &AnalysisResult,
+        pages: &mut HashMap<usize, Vec<u8>>,
+    ) -> Vec<LogRecord> {
         let mut clrs = Vec::new();
 
         // Get loser transactions
-        let losers: Vec<usize> = analysis
-            .active_txns
-            .keys()
-            .copied()
-            .collect();
+        let losers: Vec<usize> = analysis.active_txns.keys().copied().collect();
 
         for txn in &losers {
             // Collect undo info first to avoid borrow conflict
@@ -302,10 +304,13 @@ impl WAL {
                 .iter()
                 .rev()
                 .filter_map(|r| match r {
-                    LogRecord::Update { page_id, offset, before, .. } if r.txn() == Some(*txn) => {
-                        Some((*page_id, *offset, before.clone()))
-                    }
-                    _ => None
+                    LogRecord::Update {
+                        page_id,
+                        offset,
+                        before,
+                        ..
+                    } if r.txn() == Some(*txn) => Some((*page_id, *offset, before.clone())),
+                    _ => None,
                 })
                 .collect();
 
@@ -388,7 +393,7 @@ mod tests {
         wal.update(1, 0, 0, vec![0], vec![1]); // T1 updates page 0
         wal.commit(1);
         wal.update(2, 1, 0, vec![0], vec![2]); // T2 updates page 1
-        // T2 is still active (no commit)
+                                               // T2 is still active (no commit)
 
         let analysis = wal.analyze();
         assert!(analysis.committed.contains(&1));
@@ -454,7 +459,10 @@ mod tests {
         let clrs = wal.undo(&analysis, &mut pages);
 
         // Verify CLR was written
-        let has_clr = wal.records().iter().any(|r| matches!(r, LogRecord::CLR { .. }));
+        let has_clr = wal
+            .records()
+            .iter()
+            .any(|r| matches!(r, LogRecord::CLR { .. }));
         assert!(has_clr);
     }
 }

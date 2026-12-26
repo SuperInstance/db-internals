@@ -12,11 +12,17 @@ pub enum Operation {
 
 impl Operation {
     pub fn read(txn: usize, item: &str) -> Self {
-        Operation::Read { txn, item: item.into() }
+        Operation::Read {
+            txn,
+            item: item.into(),
+        }
     }
 
     pub fn write(txn: usize, item: &str) -> Self {
-        Operation::Write { txn, item: item.into() }
+        Operation::Write {
+            txn,
+            item: item.into(),
+        }
     }
 
     pub fn txn(&self) -> usize {
@@ -86,10 +92,7 @@ impl Schedule {
         }
 
         let txns = self.transactions();
-        PrecedenceGraph {
-            nodes: txns,
-            edges,
-        }
+        PrecedenceGraph { nodes: txns, edges }
     }
 
     /// Check if the schedule is conflict-serializable.

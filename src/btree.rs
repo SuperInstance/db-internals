@@ -38,25 +38,22 @@ impl BTree {
 
     pub fn with_order(order: usize) -> Self {
         assert!(order >= 3, "B-tree order must be at least 3");
-        BTree {
-            root: None,
-            order,
-        }
+        BTree { root: None, order }
     }
 
     /// Search for a key. Returns the associated value if found.
     pub fn search(&self, key: i64) -> Option<&Vec<u8>> {
-        self.root.as_ref().and_then(|node| Self::search_node(node, key))
+        self.root
+            .as_ref()
+            .and_then(|node| Self::search_node(node, key))
     }
 
     fn search_node(node: &BTreeNode, key: i64) -> Option<&Vec<u8>> {
         match node {
-            BTreeNode::Leaf { keys, values } => {
-                match keys.binary_search(&key) {
-                    Ok(i) => Some(&values[i]),
-                    Err(_) => None,
-                }
-            }
+            BTreeNode::Leaf { keys, values } => match keys.binary_search(&key) {
+                Ok(i) => Some(&values[i]),
+                Err(_) => None,
+            },
             BTreeNode::Internal { keys, children } => {
                 let child_idx = keys.iter().position(|k| key < *k).unwrap_or(keys.len());
                 Self::search_node(&children[child_idx], key)
@@ -142,7 +139,9 @@ impl BTree {
 
     fn collect_keys(node: &BTreeNode, keys: &mut Vec<i64>) {
         match node {
-            BTreeNode::Leaf { keys: node_keys, .. } => {
+            BTreeNode::Leaf {
+                keys: node_keys, ..
+            } => {
                 keys.extend(node_keys.iter().copied());
             }
             BTreeNode::Internal { keys: _, children } => {
@@ -160,7 +159,10 @@ impl BTree {
         max_keys: usize,
     ) -> InsertResult {
         match *node {
-            BTreeNode::Leaf { mut keys, mut values } => {
+            BTreeNode::Leaf {
+                mut keys,
+                mut values,
+            } => {
                 match keys.binary_search(&key) {
                     Ok(i) => {
                         values[i] = value;
@@ -180,10 +182,16 @@ impl BTree {
                             let mid_key = right_keys[0];
 
                             InsertResult::Split(
-                                Box::new(BTreeNode::Leaf { keys: left_keys, values: left_vals }),
+                                Box::new(BTreeNode::Leaf {
+                                    keys: left_keys,
+                                    values: left_vals,
+                                }),
                                 mid_key,
                                 right_vals[0].clone(),
-                                Box::new(BTreeNode::Leaf { keys: right_keys, values: right_vals }),
+                                Box::new(BTreeNode::Leaf {
+                                    keys: right_keys,
+                                    values: right_vals,
+                                }),
                             )
                         } else {
                             InsertResult::Done(Box::new(BTreeNode::Leaf { keys, values }))
@@ -191,7 +199,10 @@ impl BTree {
                     }
                 }
             }
-            BTreeNode::Internal { mut keys, mut children } => {
+            BTreeNode::Internal {
+                mut keys,
+                mut children,
+            } => {
                 let child_idx = keys.iter().position(|k| key < *k).unwrap_or(keys.len());
                 let child = children.remove(child_idx);
 
@@ -219,10 +230,16 @@ impl BTree {
                             let right_children = children[mid + 1..].to_vec();
 
                             InsertResult::Split(
-                                Box::new(BTreeNode::Internal { keys: left_keys, children: left_children }),
+                                Box::new(BTreeNode::Internal {
+                                    keys: left_keys,
+                                    children: left_children,
+                                }),
                                 up_key,
                                 Vec::new(),
-                                Box::new(BTreeNode::Internal { keys: right_keys, children: right_children }),
+                                Box::new(BTreeNode::Internal {
+                                    keys: right_keys,
+                                    children: right_children,
+                                }),
                             )
                         } else {
                             InsertResult::Done(Box::new(BTreeNode::Internal { keys, children }))

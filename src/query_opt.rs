@@ -6,8 +6,8 @@ use std::collections::HashMap;
 /// Estimated cost of a query plan (in abstract cost units).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Cost {
-    pub io_cost: f64,     // Estimated I/O operations
-    pub cpu_cost: f64,    // Estimated CPU cost
+    pub io_cost: f64,  // Estimated I/O operations
+    pub cpu_cost: f64, // Estimated CPU cost
 }
 
 impl Cost {
@@ -78,9 +78,9 @@ impl PlanNode {
         match self {
             PlanNode::TableScan { stats, .. } => stats.num_tuples,
             PlanNode::IndexScan { stats, .. } => stats.num_tuples,
-            PlanNode::Selection { selectivity, child, .. } => {
-                ((*selectivity) * child.estimate_output_size() as f64) as usize
-            }
+            PlanNode::Selection {
+                selectivity, child, ..
+            } => ((*selectivity) * child.estimate_output_size() as f64) as usize,
             PlanNode::Projection { child, .. } => child.estimate_output_size(),
             PlanNode::NestedLoopJoin { left, right, .. } => {
                 left.estimate_output_size() * right.estimate_output_size()
@@ -140,7 +140,9 @@ impl PlanNode {
                 let l_size = left.estimate_output_size();
                 let r_size = right.estimate_output_size();
                 Cost {
-                    io_cost: l_cost.io_cost + r_cost.io_cost + 3.0 * (l_size + r_size) as f64 / 100.0,
+                    io_cost: l_cost.io_cost
+                        + r_cost.io_cost
+                        + 3.0 * (l_size + r_size) as f64 / 100.0,
                     cpu_cost: l_cost.cpu_cost + r_cost.cpu_cost + 3.0 * l_size.max(r_size) as f64,
                 }
             }
@@ -150,11 +152,18 @@ impl PlanNode {
                 let l_size = left.estimate_output_size();
                 let r_size = right.estimate_output_size();
                 let sort_cost = |n: usize| -> f64 {
-                    if n <= 1 { 0.0 } else { (n as f64) * (n as f64).log2() }
+                    if n <= 1 {
+                        0.0
+                    } else {
+                        (n as f64) * (n as f64).log2()
+                    }
                 };
                 Cost {
                     io_cost: l_cost.io_cost + r_cost.io_cost,
-                    cpu_cost: l_cost.cpu_cost + r_cost.cpu_cost + sort_cost(l_size) + sort_cost(r_size),
+                    cpu_cost: l_cost.cpu_cost
+                        + r_cost.cpu_cost
+                        + sort_cost(l_size)
+                        + sort_cost(r_size),
                 }
             }
         }
@@ -206,7 +215,11 @@ impl QueryOptimizer {
     /// Apply selection pushdown: move selections as close to base tables as possible.
     pub fn push_selections(&self, plan: PlanNode) -> PlanNode {
         match plan {
-            PlanNode::Selection { predicate, selectivity, child } => {
+            PlanNode::Selection {
+                predicate,
+                selectivity,
+                child,
+            } => {
                 let pushed_child = self.push_selections(*child);
                 // Check if the selection only references one relation
                 let rels = pushed_child.relations();
@@ -227,19 +240,19 @@ impl QueryOptimizer {
                     }
                 }
             }
-            PlanNode::NestedLoopJoin { left, right, condition } => {
-                PlanNode::NestedLoopJoin {
-                    left: Box::new(self.push_selections(*left)),
-                    right: Box::new(self.push_selections(*right)),
-                    condition,
-                }
-            }
-            PlanNode::Projection { columns, child } => {
-                PlanNode::Projection {
-                    columns,
-                    child: Box::new(self.push_selections(*child)),
-                }
-            }
+            PlanNode::NestedLoopJoin {
+                left,
+                right,
+                condition,
+            } => PlanNode::NestedLoopJoin {
+                left: Box::new(self.push_selections(*left)),
+                right: Box::new(self.push_selections(*right)),
+                condition,
+            },
+            PlanNode::Projection { columns, child } => PlanNode::Projection {
+                columns,
+                child: Box::new(self.push_selections(*child)),
+            },
             other => other,
         }
     }
@@ -352,7 +365,13 @@ impl QueryOptimizer {
         let nlj = PlanNode::NestedLoopJoin {
             left: Box::new(left.clone()),
             right: Box::new(right.clone()),
-            condition: format!("{}.{} = {}.{}", left.relations()[0], left_key, right.relations()[0], right_key),
+            condition: format!(
+                "{}.{} = {}.{}",
+                left.relations()[0],
+                left_key,
+                right.relations()[0],
+                right_key
+            ),
         };
         let hj = PlanNode::HashJoin {
             left: Box::new(left.clone()),

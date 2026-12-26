@@ -5,20 +5,20 @@
 //!
 //! Learn databases by reading Rust.
 
-pub mod relational;
 pub mod btree;
-pub mod hash_index;
-pub mod query_opt;
-pub mod transactions;
 pub mod concurrency;
-pub mod recovery;
+pub mod hash_index;
 pub mod normal_forms;
+pub mod query_opt;
+pub mod recovery;
+pub mod relational;
+pub mod transactions;
 
-pub use relational::*;
 pub use btree::BTree;
-pub use hash_index::{ChainedHashTable, ExtendibleHashTable};
-pub use query_opt::QueryOptimizer;
-pub use transactions::*;
 pub use concurrency::*;
-pub use recovery::*;
+pub use hash_index::{ChainedHashTable, ExtendibleHashTable};
 pub use normal_forms::*;
+pub use query_opt::QueryOptimizer;
+pub use recovery::*;
+pub use relational::*;
+pub use transactions::*;

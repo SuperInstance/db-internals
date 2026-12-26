@@ -70,7 +70,10 @@ fn btreeset_to_hashset(s: &AttrSet) -> HashSet<String> {
 }
 
 /// Compute all attribute closures (for key finding).
-fn attribute_closures_btree(fds: &[FD], all_attrs: &HashSet<String>) -> HashMap<AttrSet, HashSet<String>> {
+fn attribute_closures_btree(
+    fds: &[FD],
+    all_attrs: &HashSet<String>,
+) -> HashMap<AttrSet, HashSet<String>> {
     let mut result = HashMap::new();
     let attrs: Vec<&String> = all_attrs.iter().collect();
     let n = attrs.len();
@@ -189,10 +192,7 @@ pub fn is_bcnf(fds: &[FD], all_attrs: &HashSet<String>) -> bool {
 }
 
 /// BCNF decomposition.
-pub fn decompose_bcnf(
-    all_attrs: &HashSet<String>,
-    fds: &[FD],
-) -> Vec<(HashSet<String>, Vec<FD>)> {
+pub fn decompose_bcnf(all_attrs: &HashSet<String>, fds: &[FD]) -> Vec<(HashSet<String>, Vec<FD>)> {
     let mut result = Vec::new();
     let mut queue = vec![(all_attrs.clone(), fds.to_vec())];
 
@@ -206,9 +206,9 @@ pub fn decompose_bcnf(
                 .collect()
         };
 
-        let violator = rel_fds.iter().find(|fd| {
-            !fd.is_trivial() && !superkeys.iter().any(|sk| *sk == fd.lhs)
-        });
+        let violator = rel_fds
+            .iter()
+            .find(|fd| !fd.is_trivial() && !superkeys.iter().any(|sk| *sk == fd.lhs));
 
         match violator {
             None => {
@@ -243,10 +243,7 @@ pub fn decompose_bcnf(
 }
 
 /// 3NF synthesis.
-pub fn decompose_3nf(
-    all_attrs: &HashSet<String>,
-    fds: &[FD],
-) -> Vec<HashSet<String>> {
+pub fn decompose_3nf(all_attrs: &HashSet<String>, fds: &[FD]) -> Vec<HashSet<String>> {
     let minimal_cover = compute_minimal_cover(fds);
     let mut result = Vec::new();
 
@@ -355,10 +352,7 @@ mod tests {
 
     #[test]
     fn test_closure_basic() {
-        let fds = vec![
-            FD::new(vec!["A"], vec!["B"]),
-            FD::new(vec!["B"], vec!["C"]),
-        ];
+        let fds = vec![FD::new(vec!["A"], vec!["B"]), FD::new(vec!["B"], vec!["C"])];
         let cl = closure(&make_set(&["A"]), &fds);
         assert_eq!(cl, make_set(&["A", "B", "C"]));
     }
@@ -391,10 +385,7 @@ mod tests {
 
     #[test]
     fn test_candidate_keys() {
-        let fds = vec![
-            FD::new(vec!["A"], vec!["B"]),
-            FD::new(vec!["B"], vec!["C"]),
-        ];
+        let fds = vec![FD::new(vec!["A"], vec!["B"]), FD::new(vec!["B"], vec!["C"])];
         let all = make_set(&["A", "B", "C"]);
         let keys = candidate_keys(&fds, &all);
         assert_eq!(keys.len(), 1);
@@ -428,20 +419,14 @@ mod tests {
 
     #[test]
     fn test_is_2nf_ok() {
-        let fds = vec![
-            FD::new(vec!["A"], vec!["B"]),
-            FD::new(vec!["A"], vec!["C"]),
-        ];
+        let fds = vec![FD::new(vec!["A"], vec!["B"]), FD::new(vec!["A"], vec!["C"])];
         let all = make_set(&["A", "B", "C"]);
         assert!(is_2nf(&fds, &all));
     }
 
     #[test]
     fn test_is_3nf_transitive() {
-        let fds = vec![
-            FD::new(vec!["A"], vec!["B"]),
-            FD::new(vec!["B"], vec!["C"]),
-        ];
+        let fds = vec![FD::new(vec!["A"], vec!["B"]), FD::new(vec!["B"], vec!["C"])];
         let all = make_set(&["A", "B", "C"]);
         assert!(!is_3nf(&fds, &all));
     }
@@ -462,20 +447,14 @@ mod tests {
 
     #[test]
     fn test_is_bcnf_no() {
-        let fds = vec![
-            FD::new(vec!["A"], vec!["B"]),
-            FD::new(vec!["B"], vec!["C"]),
-        ];
+        let fds = vec![FD::new(vec!["A"], vec!["B"]), FD::new(vec!["B"], vec!["C"])];
         let all = make_set(&["A", "B", "C"]);
         assert!(!is_bcnf(&fds, &all));
     }
 
     #[test]
     fn test_decompose_bcnf() {
-        let fds = vec![
-            FD::new(vec!["A"], vec!["B"]),
-            FD::new(vec!["B"], vec!["C"]),
-        ];
+        let fds = vec![FD::new(vec!["A"], vec!["B"]), FD::new(vec!["B"], vec!["C"])];
         let all = make_set(&["A", "B", "C"]);
         let result = decompose_bcnf(&all, &fds);
         assert!(result.len() >= 2);
@@ -486,10 +465,7 @@ mod tests {
 
     #[test]
     fn test_decompose_3nf() {
-        let fds = vec![
-            FD::new(vec!["A"], vec!["B"]),
-            FD::new(vec!["B"], vec!["C"]),
-        ];
+        let fds = vec![FD::new(vec!["A"], vec!["B"]), FD::new(vec!["B"], vec!["C"])];
         let all = make_set(&["A", "B", "C"]);
         let result = decompose_3nf(&all, &fds);
         assert!(!result.is_empty());

@@ -160,7 +160,8 @@ impl ExtendibleHashTable {
 
         // Create new bucket
         let new_depth = local_depth + 1;
-        let old_entries: Vec<(i64, Vec<u8>)> = self.buckets[bucket_idx].entries.drain(..).collect();
+        let old_entries: Vec<(i64, Vec<u8>)> =
+            std::mem::take(&mut self.buckets[bucket_idx].entries);
         self.buckets[bucket_idx].local_depth = new_depth;
 
         let new_bucket = ExtendibleBucket {

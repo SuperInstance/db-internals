@@ -1,6 +1,6 @@
 [package]
 name = "db-internals"
-version = "0.1.1"
+version = "0.1.2"
 exclude = ["AGENT.md", "memory/"]
 edition = "2021"
 license = "MIT"

@@ -109,6 +109,19 @@ That's a table, an index, a transaction schedule, and a write-ahead log. This is
 
 ---
 
+## Example
+
+See [`examples/basic.rs`](examples/basic.rs) for the smallest working use:
+
+```sh
+cargo run --example basic
+```
+
+## Links
+
+- API docs: https://docs.rs/db-internals
+- crates.io: https://crates.io/crates/db-internals
+
 ## License
 
 MIT

@@ -5,6 +5,11 @@ exclude = ["AGENT.md", "memory/"]
 edition = "2021"
 license = "MIT"
 description = "Database internals in Rust — B-trees, WAL, ARIES recovery, query optimization, ACID transactions. Learn databases by reading Rust."
+homepage = "https://github.com/SuperInstance/db-internals"
+documentation = "https://docs.rs/db-internals"
+readme = "README.md"
+keywords = ["database", "btree", "wal", "transactions", "recovery"]
+categories = ["database", "algorithms", "data-structures"]
 repository = "https://github.com/SuperInstance/db-internals"
 
 [dependencies]
